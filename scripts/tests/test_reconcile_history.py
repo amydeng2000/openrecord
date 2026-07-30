@@ -320,6 +320,22 @@ class CliTest(unittest.TestCase):
         # The snapshot must still be on disk untouched, not merged into anything.
         self.assertEqual(json.loads((self.d / "vitals.json").read_text()), partial)
 
+    def test_genuine_first_pull_of_a_category_still_succeeds(self):
+        # vitals has history; medications is being pulled for the very first
+        # time. The new category must not be mistaken for a lost one.
+        (self.d / "vitals.json").write_text(json.dumps(
+            [flowsheet("Blood Pressure", "row-bp", [("2026-04-13T08:00:00", "144/66")])]))
+        git(self.repo, "add", "-A")
+        self.commit()
+        (self.d / "medications.json").write_text(json.dumps(
+            {"medications": [med("drug", "July 1, 2026")], "patientFirstName": "Kent"}))
+
+        r = self.run_cli()
+
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        meds = json.loads((self.d / "medications.json").read_text())
+        self.assertEqual(meds["medications"][0]["status"], "active")
+
     def test_not_a_git_repo_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = pathlib.Path(tmp) / "raw" / "mychart"

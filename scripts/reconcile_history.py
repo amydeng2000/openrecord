@@ -82,14 +82,17 @@ def ensure_git_repo(repo_root):
 def previous_json(repo_root, category):
     """The previously committed version of a category.
 
-    Returns None only when there genuinely is no prior version — an empty repo,
-    or a category being pulled for the first time. If a prior version exists but
-    cannot be parsed, raises HistoryUnavailable rather than reporting "no
-    history", which the caller would otherwise treat as a licence to overwrite.
+    Returns None when the file is not in HEAD — an empty repo, or a category
+    pulled for the first time. The caller treats that as "no history" and keeps
+    the snapshot, so it also assumes nobody deletes a committed archive file.
+
+    A file that IS in HEAD but cannot be parsed raises HistoryUnavailable
+    instead: reporting it as "no history" would hand ground truth to a snapshot
+    that may be missing records.
     """
     raw = _git(repo_root, "show", f"HEAD:{SUBDIR}/{category}.json")
     if raw is None:
-        return None  # no commits yet, or this category isn't committed yet
+        return None  # no commits yet, or this category pulled for the first time
     if not raw.strip():
         raise HistoryUnavailable(f"{category}: committed file is empty")
     try:
@@ -119,14 +122,12 @@ def merge_vitals(prev, new):
     """
     if not prev:
         return new
-    if not isinstance(prev, list) or not isinstance(new, list):
-        return new
 
+    # Malformed input is deliberately left to raise: skipping it would drop
+    # readings silently, which is the failure this whole script exists to stop.
     by_id = {}
     for source in (prev, new):
         for fs in source:
-            if not isinstance(fs, dict):
-                continue
             key = fs.get("flowsheetId")
             if key not in by_id:
                 by_id[key] = {"name": fs.get("name", ""), "flowsheetId": key, "readings": {}}
@@ -134,8 +135,7 @@ def merge_vitals(prev, new):
             if fs.get("name"):
                 by_id[key]["name"] = fs["name"]
             for reading in fs.get("readings") or []:
-                if isinstance(reading, dict):
-                    by_id[key]["readings"][reading.get("date")] = reading
+                by_id[key]["readings"][reading.get("date")] = reading
 
     return [
         {
@@ -176,7 +176,7 @@ def reconcile_medications(prev, new, last_seen_date):
     that saw it.
     """
     new_meds = (new or {}).get("medications") or []
-    prev_meds = (prev or {}).get("medications") or [] if prev else []
+    prev_meds = (prev or {}).get("medications") or []
 
     medications = []
     seen = set()
@@ -204,9 +204,7 @@ def reconcile_medications(prev, new, last_seen_date):
 # ── driver ──
 
 def _count_readings(vitals):
-    if not isinstance(vitals, list):
-        return 0
-    return sum(len(f.get("readings", [])) for f in vitals if isinstance(f, dict))
+    return sum(len(f.get("readings") or []) for f in vitals)
 
 
 def main():
