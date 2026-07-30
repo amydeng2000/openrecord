@@ -123,7 +123,6 @@ def merge_vitals(prev, new):
         return new
 
     by_id = {}
-    order = []
     for source in (prev, new):
         for fs in source:
             if not isinstance(fs, dict):
@@ -131,7 +130,6 @@ def merge_vitals(prev, new):
             key = fs.get("flowsheetId")
             if key not in by_id:
                 by_id[key] = {"name": fs.get("name", ""), "flowsheetId": key, "readings": {}}
-                order.append(key)
             # A later source (the new pull) refreshes the display name.
             if fs.get("name"):
                 by_id[key]["name"] = fs["name"]
@@ -139,12 +137,14 @@ def merge_vitals(prev, new):
                 if isinstance(reading, dict):
                     by_id[key]["readings"][reading.get("date")] = reading
 
-    merged = []
-    for key in order:
-        entry = by_id[key]
-        readings = sorted(entry["readings"].values(), key=lambda r: r.get("date") or "")
-        merged.append({"name": entry["name"], "flowsheetId": entry["flowsheetId"], "readings": readings})
-    return merged
+    return [
+        {
+            "name": entry["name"],
+            "flowsheetId": entry["flowsheetId"],
+            "readings": sorted(entry["readings"].values(), key=lambda r: r.get("date") or ""),
+        }
+        for entry in by_id.values()   # dicts preserve insertion order
+    ]
 
 
 # ── medications ──
