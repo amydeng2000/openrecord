@@ -1,12 +1,20 @@
 name: Daily MyChart pull
 
-# Pulls the patient's MyChart records once a day and opens a PR in the private
-# treebiolab/data-backend repo. Auth is unattended via a stored TOTP secret.
+# Pulls the patient's MyChart records once a day and commits them straight to main
+# in the private treebiolab/data-backend repo, which is what rebuilds the site.
+# Auth is unattended via a stored TOTP secret.
 #
 # Behavior:
-#   - validation passes + data changed  -> open a PR in data-backend for review
+#   - validation passes + data changed   -> push the day's records to data-backend main
 #   - validation passes + no change      -> do nothing
-#   - validation fails (empty/degraded)  -> job FAILS, no PR (GitHub emails you)
+#   - scrape/parse/validation fails      -> job FAILS, nothing pushed (GitHub emails you)
+#
+# There is no human review step. Reviewing a 4,000-line machine-generated JSON diff
+# every morning is a rubber stamp within a week, so the gates below stand in for it:
+# pull_records.py fails on any category or parser error, reconcile_history.py folds
+# the snapshot into the committed archive, and validate_pull.py rejects data that is
+# empty, misshapen, truncated, or sharply smaller than the last commit. To undo a bad
+# day, revert the commit in data-backend — each run is exactly one commit.
 #
 # Scheduled runs only fire from the default branch, so this starts running daily
 # once merged to main. Test it before then with the "Run workflow" button.
@@ -54,9 +62,7 @@ jobs:
           username: ${{ secrets.MYCHART_USERNAME }}
           pw: ${{ secrets.MYCHART_PW }}
           MYCHART_TOTP_SECRET: ${{ secrets.MYCHART_TOTP_SECRET }}
-        run: |
-          touch .env   # pull_records.py only checks that .env exists; creds come from env vars above
-          python3 pull_records.py --out ./data-backend/raw/mychart
+        run: python3 pull_records.py --out ./data-backend/raw/mychart
 
       # A scrape is a snapshot; this folds it into the committed archive so that
       # readings a partial scrape missed, and medications whose course has ended,
@@ -67,24 +73,17 @@ jobs:
       - name: Validate pull (canary — fails the run on empty/degraded data)
         run: python3 scripts/validate_pull.py ./data-backend
 
-      # Only reached when validation passed. Opens a PR if (and only if) the data changed.
-      - name: Open PR with the day's records
-        env:
-          GH_TOKEN: ${{ secrets.DATA_BACKEND_TOKEN }}
+      # Only reached when validation passed. Commits if (and only if) the data changed.
+      # Push auth comes from the credentials actions/checkout persisted above.
+      - name: Push the day's records to main
         run: |
           cd data-backend
           git config user.name  "openrecord-bot"
           git config user.email "bot@users.noreply.github.com"
           git add raw/mychart/medications.json raw/mychart/vitals.json raw/mychart/lab_results.json
           if git diff --cached --quiet; then
-            echo "No changes since last pull — nothing to open."
+            echo "No changes since last pull — nothing to push."
             exit 0
           fi
-          DATE="$(date -u +%F)"
-          BRANCH="pull/${DATE}-${{ github.run_number }}"
-          git checkout -b "$BRANCH"
-          git commit -m "Daily pull ${DATE}"
-          git push origin "$BRANCH"
-          gh pr create --repo treebiolab/data-backend --base main --head "$BRANCH" \
-            --title "Daily pull ${DATE}" \
-            --body "Automated daily MyChart pull for ${DATE}. Validation passed. Review the diff before merging."
+          git commit -m "Daily pull $(date -u +%F)"
+          git push origin HEAD:main

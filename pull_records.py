@@ -15,9 +15,12 @@ lab_results.json remains in the output folder.
 
 Credentials come from the `.env` file in this folder (same one OpenRecord uses):
 
-    host="ucsfmychart.ucsfmedicalcenter.org"
+    host="your-mychart-hostname"
     username="your-mychart-username"
     pw="your-mychart-password"
+
+Setting those three as environment variables works too, and is how the daily
+GitHub Action passes them.
 
 Usage:
     python3 pull_records.py                         # medications, vitals, lab_results
@@ -46,6 +49,9 @@ CODE_FILE = REPO / ".2fa-code"
 # Categories pulled by default (override with --only). Only lab_results has a
 # parser; vitals and medications are already usable and pass through unchanged.
 DEFAULT_CATEGORIES = ["medications", "vitals", "lab_results"]
+
+# Credential env vars, named to match what scrape-dump.ts reads from process.env.
+CRED_VARS = ("host", "username", "pw")
 
 
 def find_bun() -> str:
@@ -92,8 +98,13 @@ def main() -> None:
 
     only = [c.strip() for c in args.only.split(",") if c.strip()] or list(DEFAULT_CATEGORIES)
 
-    if not (REPO / ".env").exists():
-        sys.exit("No .env found in this folder. Create it with host, username, pw (see the docstring).")
+    # Credentials reach scrape-dump.ts either from .env (bun auto-loads it) or from
+    # the environment, which is how the daily Action passes them. Either satisfies us.
+    if not (REPO / ".env").exists() and not all(os.environ.get(v) for v in CRED_VARS):
+        sys.exit(
+            "No credentials found. Create a .env in this folder with host, username, pw "
+            "(see the docstring), or set those three as environment variables."
+        )
 
     bun = find_bun()
 
@@ -168,12 +179,15 @@ def main() -> None:
     # Reshape the verbose dumps into a concise form. Only categories that were
     # pulled AND have a registered parser are processed (here: just lab_results);
     # vitals/medications pass through untouched. By default the raw lab_results.json
-    # is replaced so only the small parsed file remains. A parse error is reported
-    # (name only, no data) but never fails the pull — the raw data is already saved.
+    # is replaced so only the small parsed file remains — so a parse error leaves the
+    # verbose raw dump sitting where the parsed file belongs. That is also fatal: the
+    # raw dump is a non-empty array of comparable length, so it looks fine by count
+    # and would be committed as if it were the concise form the site consumes.
     results = run_parsers(out_dir, categories=only, replace_raw=not args.keep_raw)
-    for row in results or []:
-        if row["status"] != "ok":
-            print(f"  parse error [{row['category']}]: {row['error']}")
+    unparsed = sorted(r["category"] for r in results or [] if r["status"] != "ok")
+    if unparsed:
+        # Category names only — never the error bodies, which can carry PHI.
+        sys.exit(f"Parse failed for: {', '.join(unparsed)}. Raw dumps left in place.")
 
     print(f"JSON files are in: {out_dir}")
 

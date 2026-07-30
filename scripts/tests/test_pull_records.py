@@ -39,14 +39,29 @@ class PullRecordsPartialFailureTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def stub_env(self):
+        """Environment with the stub bun on PATH and dummy credentials.
+
+        The credentials satisfy pull_records.py's pre-flight check without a .env
+        file in the repo — a developer checkout has one and CI does not, and these
+        tests must behave identically either way. Nothing ever reads them, since
+        the bun that would consume them is stubbed out.
+        """
+        return dict(
+            os.environ,
+            PATH=f"{self.bindir}:{os.environ['PATH']}",
+            host="stub-host",
+            username="stub-user",
+            pw="stub-pass",
+        )
+
     def run_pull(self, summary):
         bun = self.bindir / "bun"
         bun.write_text(STUB % json.dumps(summary))
         bun.chmod(0o755)
-        env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}")
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--only", "vitals,medications", "--out", str(self.out)],
-            capture_output=True, text=True, env=env, cwd=str(REPO),
+            capture_output=True, text=True, env=self.stub_env(), cwd=str(REPO),
         )
 
     def test_failed_category_aborts_the_pull(self):
@@ -72,13 +87,32 @@ class PullRecordsPartialFailureTest(unittest.TestCase):
         bun = self.bindir / "bun"
         bun.write_text("#!/bin/sh\necho 'wrote nothing'\n")
         bun.chmod(0o755)
-        env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}")
         r = subprocess.run(
             [sys.executable, str(SCRIPT), "--only", "vitals", "--out", str(self.out)],
-            capture_output=True, text=True, env=env, cwd=str(REPO),
+            capture_output=True, text=True, env=self.stub_env(), cwd=str(REPO),
         )
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("_summary.json", r.stdout + r.stderr)
+
+    def test_parser_failure_aborts_the_pull(self):
+        # A parse error leaves the verbose raw dump where the concise parsed file
+        # belongs. It looks fine by count, so it must not reach the commit step.
+        bun = self.bindir / "bun"
+        bun.write_text(
+            "#!/bin/sh\n"
+            'cat > "$OUT_DIR/_summary.json" <<\'EOF\'\n'
+            '[{"category": "lab_results", "status": "ok", "count": 3}]\n'
+            "EOF\n"
+            # Not the shape parse() expects, so the parser raises.
+            'printf "[1,2,3]" > "$OUT_DIR/lab_results.json"\n'
+        )
+        bun.chmod(0o755)
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "--only", "lab_results", "--out", str(self.out)],
+            capture_output=True, text=True, env=self.stub_env(), cwd=str(REPO),
+        )
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Parse failed for: lab_results", r.stdout + r.stderr)
 
     def test_failure_output_carries_no_error_bodies(self):
         # Scraper error messages can contain PHI; only category names may be printed.
