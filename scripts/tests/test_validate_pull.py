@@ -26,18 +26,28 @@ def init_repo(repo):
     git(repo, "config", "user.name", "tester")
 
 
-def write_files(repo, meds, vitals_readings, labs):
+def files_dir(repo):
     d = repo / "raw" / "mychart"
     d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def write_files(repo, meds, vitals_readings, labs):
+    """Write the three files in the shapes the real scrapers and parsers produce."""
+    d = files_dir(repo)
     # medications.json is an OBJECT { medications: [...], patientFirstName }, matching
     # what getMedications returns — NOT a bare array.
-    (d / "medications.json").write_text(
-        json.dumps({"medications": [{"name": f"med{i}"} for i in range(meds)], "patientFirstName": "Test"})
-    )
+    (d / "medications.json").write_text(json.dumps({
+        "medications": [{"name": f"med{i}", "sig": "take one"} for i in range(meds)],
+        "patientFirstName": "Test",
+    }))
     (d / "vitals.json").write_text(
         json.dumps([{"name": "flowsheet", "readings": [{"v": i} for i in range(vitals_readings)]}])
     )
-    (d / "lab_results.json").write_text(json.dumps([{"n": i} for i in range(labs)]))
+    # lab_results.json is the CONCISE parsed form from parsers/lab_results.py.
+    (d / "lab_results.json").write_text(json.dumps(
+        [{"orderName": f"order{i}", "components": []} for i in range(labs)]
+    ))
 
 
 def run_validate(repo):
@@ -111,6 +121,36 @@ class ValidatePullTest(unittest.TestCase):
         write_files(self.repo, meds=101, vitals_readings=100, labs=102)  # small growth
         r = run_validate(self.repo)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_raw_lab_dump_shape_fails(self):
+        # A parse error leaves the raw listLabResults dump where the concise parsed
+        # file belongs: same record count, non-empty, valid JSON. Only shape catches it.
+        write_files(self.repo, meds=5, vitals_readings=10, labs=8)
+        (files_dir(self.repo) / "lab_results.json").write_text(json.dumps(
+            [{"orderName": f"order{i}", "results": [{"resultComponents": []}]} for i in range(8)]
+        ))
+        r = run_validate(self.repo)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("components", r.stdout)
+
+    def test_medications_missing_required_key_fails(self):
+        write_files(self.repo, meds=5, vitals_readings=10, labs=8)
+        (files_dir(self.repo) / "medications.json").write_text(json.dumps(
+            {"medications": [{"name": "med0"}], "patientFirstName": "Test"}  # no sig
+        ))
+        r = run_validate(self.repo)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sig", r.stdout)
+
+    def test_shape_failure_reports_key_names_only(self):
+        # Output lands in CI logs, so it may name missing keys but never record values.
+        write_files(self.repo, meds=5, vitals_readings=10, labs=8)
+        (files_dir(self.repo) / "medications.json").write_text(json.dumps(
+            {"medications": [{"name": "Lisinopril 10mg"}], "patientFirstName": "Test"}
+        ))
+        r = run_validate(self.repo)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("Lisinopril", r.stdout + r.stderr)
 
     def write_dated_vitals(self, dates):
         write_files(self.repo, meds=5, vitals_readings=1, labs=5)

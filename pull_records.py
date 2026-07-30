@@ -168,12 +168,15 @@ def main() -> None:
     # Reshape the verbose dumps into a concise form. Only categories that were
     # pulled AND have a registered parser are processed (here: just lab_results);
     # vitals/medications pass through untouched. By default the raw lab_results.json
-    # is replaced so only the small parsed file remains. A parse error is reported
-    # (name only, no data) but never fails the pull — the raw data is already saved.
+    # is replaced so only the small parsed file remains — so a parse error leaves the
+    # verbose raw dump sitting where the parsed file belongs. That is also fatal: the
+    # raw dump is a non-empty array of comparable length, so it looks fine by count
+    # and would be committed as if it were the concise form the site consumes.
     results = run_parsers(out_dir, categories=only, replace_raw=not args.keep_raw)
-    for row in results or []:
-        if row["status"] != "ok":
-            print(f"  parse error [{row['category']}]: {row['error']}")
+    unparsed = sorted(r["category"] for r in results or [] if r["status"] != "ok")
+    if unparsed:
+        # Category names only — never the error bodies, which can carry PHI.
+        sys.exit(f"Parse failed for: {', '.join(unparsed)}. Raw dumps left in place.")
 
     print(f"JSON files are in: {out_dir}")
 

@@ -56,6 +56,29 @@ End-to-end tests in `tests/integration/ci/` that exercise the full user journey 
 
 **Database access**: PostgreSQL is exposed on host port 5433 (mapped from container port 5432) so integration tests can query the DB directly (e.g., to extract password reset tokens from the `verification` table). Connection string: `postgresql://testuser:testpass@localhost:5433/mychart_test` (override with `CI_DATABASE_URL` env var).
 
+## Daily MyChart Pull
+
+`.github/workflows/daily-pull.yml` scrapes medications, vitals, and lab_results once a day and
+commits them **directly to `main`** in the private `treebiolab/data-backend` repo, which is what
+rebuilds the site. There is no PR and no human review — a machine-generated JSON diff read daily
+is a rubber stamp — so these gates stand in for it:
+
+- `pull_records.py` — thin Python runner around `scrape-dump.ts`. Fails the pull if **any** category
+  or **any** parser errors. `scrape-dump.ts` exits 0 on a per-category error and writes no file, and
+  the Action pulls into a checkout of data-backend, so yesterday's file would otherwise be
+  re-validated and re-committed as if fresh.
+- `scripts/reconcile_history.py` — folds the snapshot into the committed archive so readings a
+  partial scrape missed, and medications whose course has ended, are retained not overwritten.
+- `scripts/validate_pull.py` — rejects data that is missing, invalid JSON, empty, structurally wrong
+  (`REQUIRED_KEYS`), truncated from the old end, or sharply smaller than the last commit
+  (`DROP_THRESHOLD`). Note `getMedications` returns an **object** (`{medications, patientFirstName}`),
+  not an array.
+
+All failure output is PHI-free by design: category names, counts, byte sizes, and required-key names
+only — never record values or scraper error bodies. Covered by stdlib `unittest` suites in
+`scripts/tests/` and `parsers/tests/`, run in CI by the `python-tests` job in `checks.yml`. To undo a
+bad day, revert the commit in data-backend — each run is exactly one commit.
+
 ## Reference Docs
 
 - **[CLI reference](docs/cli.md)** — Cookie caching, credential resolution, 2FA, CLI actions

@@ -80,6 +80,27 @@ class PullRecordsPartialFailureTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("_summary.json", r.stdout + r.stderr)
 
+    def test_parser_failure_aborts_the_pull(self):
+        # A parse error leaves the verbose raw dump where the concise parsed file
+        # belongs. It looks fine by count, so it must not reach the commit step.
+        bun = self.bindir / "bun"
+        bun.write_text(
+            "#!/bin/sh\n"
+            'cat > "$OUT_DIR/_summary.json" <<\'EOF\'\n'
+            '[{"category": "lab_results", "status": "ok", "count": 3}]\n'
+            "EOF\n"
+            # Not the shape parse() expects, so the parser raises.
+            'printf "[1,2,3]" > "$OUT_DIR/lab_results.json"\n'
+        )
+        bun.chmod(0o755)
+        env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}")
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "--only", "lab_results", "--out", str(self.out)],
+            capture_output=True, text=True, env=env, cwd=str(REPO),
+        )
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Parse failed for: lab_results", r.stdout + r.stderr)
+
     def test_failure_output_carries_no_error_bodies(self):
         # Scraper error messages can contain PHI; only category names may be printed.
         r = self.run_pull([
