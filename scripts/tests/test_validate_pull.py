@@ -112,6 +112,37 @@ class ValidatePullTest(unittest.TestCase):
         r = run_validate(self.repo)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def write_dated_vitals(self, dates):
+        write_files(self.repo, meds=5, vitals_readings=1, labs=5)
+        (self.repo / "raw" / "mychart" / "vitals.json").write_text(json.dumps([
+            {"name": "Blood Pressure", "flowsheetId": "row-bp",
+             "readings": [{"date": d, "value": "120/80"} for d in dates]}
+        ]))
+
+    def test_history_truncated_from_the_old_end_fails(self):
+        # The real 2026-07-25 regression: oldest readings dropped while newer ones
+        # were appended, so the total count ROSE and the count check stayed silent.
+        self.write_dated_vitals(["2026-04-13T08:00:00", "2026-04-13T09:04:00", "2026-04-13T14:00:00"])
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "prev")
+        self.write_dated_vitals(["2026-04-13T14:00:00", "2026-07-24T16:24:00", "2026-07-25T10:00:00",
+                                 "2026-07-26T10:00:00"])
+
+        r = run_validate(self.repo)
+
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("truncated", r.stdout)
+
+    def test_growing_history_with_stable_earliest_passes(self):
+        self.write_dated_vitals(["2026-04-13T08:00:00", "2026-04-13T14:00:00"])
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "prev")
+        self.write_dated_vitals(["2026-04-13T08:00:00", "2026-04-13T14:00:00", "2026-07-24T16:24:00"])
+
+        r = run_validate(self.repo)
+
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

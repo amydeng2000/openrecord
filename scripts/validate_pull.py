@@ -55,8 +55,27 @@ def count_records(category, data):
     return len(data) if isinstance(data, list) else 0
 
 
-def previous_count(repo_root, category):
-    """Record count from the previously committed version, or None if unavailable."""
+def earliest_reading_dates(data):
+    """Earliest reading date per flowsheet, keyed by flowsheetId (vitals only).
+
+    Used to catch history being truncated from the OLD end — a partial scrape
+    that drops the earliest readings while adding new ones can leave the total
+    count flat or rising, which the count check alone cannot see.
+    """
+    if not isinstance(data, list):
+        return {}
+    earliest = {}
+    for fs in data:
+        if not isinstance(fs, dict):
+            continue
+        dates = [r.get("date") for r in fs.get("readings") or [] if isinstance(r, dict) and r.get("date")]
+        if dates:
+            earliest[fs.get("flowsheetId")] = min(dates)
+    return earliest
+
+
+def previous_data(repo_root, category):
+    """Previously committed version of a category, or None if unavailable."""
     rel = f"{SUBDIR}/{category}.json"
     try:
         out = subprocess.run(
@@ -69,9 +88,15 @@ def previous_count(repo_root, category):
     if out.returncode != 0 or not out.stdout.strip():
         return None  # file not in HEAD yet (first run) or empty
     try:
-        return count_records(category, json.loads(out.stdout))
+        return json.loads(out.stdout)
     except json.JSONDecodeError:
         return None
+
+
+def previous_count(repo_root, category):
+    """Record count from the previously committed version, or None if unavailable."""
+    data = previous_data(repo_root, category)
+    return None if data is None else count_records(category, data)
 
 
 def main():
@@ -101,7 +126,19 @@ def main():
 
         count = count_records(cat, data)
         size = len(raw.encode("utf-8"))
-        prev = previous_count(repo_root, cat)
+        prev_data = previous_data(repo_root, cat)
+        prev = None if prev_data is None else count_records(cat, prev_data)
+
+        # History must never be truncated from the old end. Checked separately
+        # from the count, because dropping the oldest readings while appending
+        # new ones can keep the total flat or rising (688 -> 693 on 2026-07-25).
+        truncated = []
+        if cat == "vitals" and prev_data is not None:
+            prev_earliest = earliest_reading_dates(prev_data)
+            new_earliest = earliest_reading_dates(data)
+            for fid, old_date in prev_earliest.items():
+                if fid in new_earliest and new_earliest[fid] > old_date:
+                    truncated.append(fid)
 
         if count == 0:
             problems.append(f"{cat}: empty (0 records)")
@@ -109,6 +146,12 @@ def main():
         elif prev is not None and prev > 0 and count < prev * DROP_THRESHOLD:
             problems.append(f"{cat}: count dropped {prev} -> {count}")
             status = "DROP"
+        elif truncated:
+            problems.append(
+                f"{cat}: history truncated — earliest reading moved forward in "
+                f"{len(truncated)} of {len(prev_earliest)} flowsheets"
+            )
+            status = "TRUNCATED"
         else:
             status = "ok"
 

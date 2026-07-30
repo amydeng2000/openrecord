@@ -58,6 +58,12 @@ jobs:
           touch .env   # pull_records.py only checks that .env exists; creds come from env vars above
           python3 pull_records.py --out ./data-backend/raw/mychart
 
+      # A scrape is a snapshot; this folds it into the committed archive so that
+      # readings a partial scrape missed, and medications whose course has ended,
+      # are retained rather than overwritten away. Must run before validation.
+      - name: Reconcile against committed history
+        run: python3 scripts/reconcile_history.py ./data-backend
+
       - name: Validate pull (canary — fails the run on empty/degraded data)
         run: python3 scripts/validate_pull.py ./data-backend
 
