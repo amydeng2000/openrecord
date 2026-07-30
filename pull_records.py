@@ -48,6 +48,11 @@ CODE_FILE = REPO / ".2fa-code"
 DEFAULT_CATEGORIES = ["medications", "vitals", "lab_results"]
 
 
+def failures(rows) -> list[str]:
+    """Categories that did not succeed, from a scrape summary or parser results."""
+    return [r["category"] for r in rows or [] if r.get("status") != "ok"]
+
+
 def find_bun() -> str:
     """Locate the `bun` executable (installed to ~/.bun/bin by the official installer)."""
     candidates = [
@@ -145,23 +150,34 @@ def main() -> None:
     # IMPORTANT: never print scraped medical content here — no vitals readings,
     # flowsheet names, or per-category record counts. This output can be captured
     # in CI logs (e.g. the daily GitHub Action), so it must stay free of PHI. Only
-    # operational status is printed: how many categories succeeded, any parse
-    # errors, and the output path.
+    # operational status is printed: category names, counts of categories, and the
+    # output path.
+    #
+    # A category that errors writes no file at all. When the output folder is a
+    # checkout of the data repo (as in the daily Action), yesterday's file is still
+    # sitting there and would be silently re-validated and re-committed as if fresh,
+    # so a partial scrape has to fail the whole pull.
     summary_path = out_dir / "_summary.json"
-    if summary_path.exists():
-        summary = json.loads(summary_path.read_text())
-        ok = [s for s in summary if s.get("status") == "ok"]
-        print(f"Done: {len(ok)}/{len(summary)} categories succeeded.")
+    if not summary_path.exists():
+        sys.exit("Scraper wrote no _summary.json — treating the pull as failed.")
+    summary = json.loads(summary_path.read_text())
+    failed = failures(summary)
+    if failed:
+        sys.exit(f"\nScrape failed for: {', '.join(failed)}")
+    print(f"Done: {len(summary)}/{len(summary)} categories succeeded.")
 
     # Reshape the verbose dumps into a concise form. Only categories that were
     # pulled AND have a registered parser are processed (here: just lab_results);
     # vitals/medications pass through untouched. By default the raw lab_results.json
-    # is replaced so only the small parsed file remains. A parse error is reported
-    # (name only, no data) but never fails the pull — the raw data is already saved.
+    # is replaced so only the small parsed file remains — so a parse error leaves the
+    # verbose raw dump in its place, which must not be committed as if it were parsed.
     results = run_parsers(out_dir, categories=only, replace_raw=not args.keep_raw)
-    for row in results or []:
-        if row["status"] != "ok":
-            print(f"  parse error [{row['category']}]: {row['error']}")
+    unparsed = failures(results)
+    if unparsed:
+        for row in results:
+            if row["status"] != "ok":
+                print(f"  parse error [{row['category']}]: {row['error']}")
+        sys.exit(f"\nParse failed for: {', '.join(unparsed)}")
 
     print(f"JSON files are in: {out_dir}")
 
