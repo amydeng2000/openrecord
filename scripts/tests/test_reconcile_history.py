@@ -295,6 +295,62 @@ class CliTest(unittest.TestCase):
         meds = json.loads((self.d / "medications.json").read_text())
         self.assertEqual(meds["medications"][0]["status"], "active")
 
+    def test_unreadable_history_fails_instead_of_overwriting(self):
+        # The dangerous case: if prior state can't be read we must NOT fall back
+        # to writing the snapshot, because the snapshot is missing history.
+        # validate_pull.py's truncation check also skips when there's no prior
+        # state, so this is the one place the loss can still be caught.
+        self.write(
+            vitals=[flowsheet("Blood Pressure", "row-bp", [("2026-04-13T08:00:00", "144/66")])],
+            meds={"medications": [med("saline", "July 13, 2026")], "patientFirstName": "Kent"},
+        )
+        self.commit()
+        # Corrupt the committed copy, then land a snapshot that lost the old reading.
+        git(self.repo, "rm", "-q", "--cached", "raw/mychart/vitals.json")
+        (self.d / "vitals.json").write_text("{ not json")
+        git(self.repo, "add", "-A")
+        self.commit(msg="corrupt", date="2026-07-24T12:00:00")
+        partial = [flowsheet("Blood Pressure", "row-bp", [("2026-07-24T16:24:00", "99/51")])]
+        (self.d / "vitals.json").write_text(json.dumps(partial))
+
+        r = self.run_cli()
+
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RECONCILE FAILED", r.stdout)
+        # The snapshot must still be on disk untouched, not merged into anything.
+        self.assertEqual(json.loads((self.d / "vitals.json").read_text()), partial)
+
+    def test_not_a_git_repo_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp) / "raw" / "mychart"
+            d.mkdir(parents=True)
+            (d / "vitals.json").write_text(json.dumps([]))
+            (d / "medications.json").write_text(json.dumps({"medications": [], "patientFirstName": ""}))
+            r = subprocess.run([sys.executable, str(SCRIPT), tmp], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not a git repository", r.stdout)
+
+    def test_nothing_is_written_when_a_later_category_fails(self):
+        # vitals merges fine but medications blows up; vitals must be left alone.
+        self.write(
+            vitals=[flowsheet("Blood Pressure", "row-bp", [("2026-04-13T08:00:00", "144/66")])],
+            meds={"medications": [med("saline", "July 13, 2026")], "patientFirstName": "Kent"},
+        )
+        self.commit()
+        git(self.repo, "rm", "-q", "--cached", "raw/mychart/medications.json")
+        (self.d / "medications.json").write_text("{ not json")
+        git(self.repo, "add", "-A")
+        self.commit(msg="corrupt meds", date="2026-07-24T12:00:00")
+
+        partial_vitals = [flowsheet("Blood Pressure", "row-bp", [("2026-07-24T16:24:00", "99/51")])]
+        (self.d / "vitals.json").write_text(json.dumps(partial_vitals))
+        (self.d / "medications.json").write_text(json.dumps({"medications": [], "patientFirstName": "Kent"}))
+
+        r = self.run_cli()
+
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(json.loads((self.d / "vitals.json").read_text()), partial_vitals)
+
     def test_output_is_phi_free(self):
         self.write(
             vitals=[flowsheet("Blood Pressure", "row-bp", [("2026-04-13T08:00:00", "144/66")])],

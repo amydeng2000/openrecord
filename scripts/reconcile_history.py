@@ -53,26 +53,49 @@ SUBDIR = "raw/mychart"
 
 # ── previous state ──
 
+class HistoryUnavailable(Exception):
+    """Prior state exists (or should) but could not be read.
+
+    Never fall back to writing the raw snapshot on this — that is exactly the
+    overwrite this script was written to prevent. Fail the run instead so the
+    archive is left untouched and a human looks at it.
+    """
+
+
 def _git(repo_root, *args):
-    """Run a git command, returning stdout or None if it failed."""
+    """Run a git command, returning stdout, or None if the command failed."""
     try:
         out = subprocess.run(
             ["git", "-C", str(repo_root), *args], capture_output=True, text=True
         )
     except FileNotFoundError:
-        return None  # git not installed
+        raise HistoryUnavailable("git is not installed")
     return out.stdout if out.returncode == 0 else None
 
 
+def ensure_git_repo(repo_root):
+    """Fail loudly if this isn't a git checkout — prior state would be unreadable."""
+    if _git(repo_root, "rev-parse", "--git-dir") is None:
+        raise HistoryUnavailable(f"{repo_root} is not a git repository")
+
+
 def previous_json(repo_root, category):
-    """The previously committed version of a category, or None on the first run."""
+    """The previously committed version of a category.
+
+    Returns None only when there genuinely is no prior version — an empty repo,
+    or a category being pulled for the first time. If a prior version exists but
+    cannot be parsed, raises HistoryUnavailable rather than reporting "no
+    history", which the caller would otherwise treat as a licence to overwrite.
+    """
     raw = _git(repo_root, "show", f"HEAD:{SUBDIR}/{category}.json")
-    if not raw or not raw.strip():
-        return None
+    if raw is None:
+        return None  # no commits yet, or this category isn't committed yet
+    if not raw.strip():
+        raise HistoryUnavailable(f"{category}: committed file is empty")
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
-        return None
+        raise HistoryUnavailable(f"{category}: committed file is not valid JSON")
 
 
 def head_commit_date(repo_root):
@@ -193,22 +216,38 @@ def main():
 
     repo_root = pathlib.Path(sys.argv[1]).resolve()
     files_dir = repo_root / SUBDIR
-    last_seen = head_commit_date(repo_root)
 
     print(f"Reconciling {SUBDIR}/ in {repo_root}")
+    try:
+        ensure_git_repo(repo_root)
+        last_seen = head_commit_date(repo_root)
+        return reconcile(repo_root, files_dir, last_seen)
+    except HistoryUnavailable as exc:
+        # Leave every file untouched: the snapshot on disk is missing whatever
+        # history we failed to read, so committing it would delete records.
+        print(f"\nRECONCILE FAILED: {exc}")
+        print("Archive left untouched; the pull must not be committed as-is.")
+        return 1
+
+
+def reconcile(repo_root, files_dir, last_seen):
+    """Merge every category, then write. Nothing is written until all merges
+    succeed, so a failure on the second category cannot leave the first already
+    overwritten with a partial snapshot."""
+    writes = []   # (path, text)
+    lines = []    # PHI-free summary, printed only once the writes are planned
 
     # vitals
     path = files_dir / "vitals.json"
     if path.exists():
         new = json.loads(path.read_text())
-        prev = previous_json(repo_root, "vitals")
-        merged = merge_vitals(prev, new)
-        path.write_text(json.dumps(merged, indent=2, ensure_ascii=False))
-        recovered = _count_readings(merged) - _count_readings(new)
-        print(f"  vitals: readings {_count_readings(new)} scraped -> {_count_readings(merged)} archived"
-              f" ({recovered} retained from history)")
+        merged = merge_vitals(previous_json(repo_root, "vitals"), new)
+        writes.append((path, json.dumps(merged, indent=2, ensure_ascii=False)))
+        scraped, archived = _count_readings(new), _count_readings(merged)
+        lines.append(f"  vitals: readings {scraped} scraped -> {archived} archived"
+                     f" ({archived - scraped} retained from history)")
     else:
-        print("  vitals: no file, skipped")
+        lines.append("  vitals: no file, skipped")
 
     # medications
     path = files_dir / "medications.json"
@@ -216,15 +255,21 @@ def main():
         new = json.loads(path.read_text())
         prev = previous_json(repo_root, "medications")
         if prev is not None and last_seen is None:
-            print("  medications: cannot determine last-seen date, skipped")
-        else:
-            merged = reconcile_medications(prev, new, last_seen)
-            path.write_text(json.dumps(merged, indent=2, ensure_ascii=False))
-            active = sum(1 for m in merged["medications"] if m["status"] == "active")
-            ended = len(merged["medications"]) - active
-            print(f"  medications: {active} active, {ended} ended (endDate stamped as of {last_seen})")
+            # Without a last-seen date we cannot stamp endDate. Skipping would
+            # leave the raw snapshot on disk, which is missing the ended meds.
+            raise HistoryUnavailable("medications: cannot determine the date of the last pull")
+        merged = reconcile_medications(prev, new, last_seen)
+        writes.append((path, json.dumps(merged, indent=2, ensure_ascii=False)))
+        active = sum(1 for m in merged["medications"] if m["status"] == "active")
+        lines.append(f"  medications: {active} active, {len(merged['medications']) - active} ended"
+                     f" (endDate stamped as of {last_seen})")
     else:
-        print("  medications: no file, skipped")
+        lines.append("  medications: no file, skipped")
+
+    for path, text in writes:
+        path.write_text(text)
+    for line in lines:
+        print(line)
 
     print("Reconcile complete.")
     return 0
