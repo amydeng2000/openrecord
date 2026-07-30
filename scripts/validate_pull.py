@@ -11,13 +11,17 @@ Per category (medications, vitals, lab_results) it verifies the file:
   2. parses as valid JSON,
   3. is meaningfully non-empty
        - vitals: total readings across flowsheets > 0
-       - medications / lab_results: non-empty array
+       - medications / lab_results: non-empty record list
+  4. holds records of the expected shape (see REQUIRED_KEYS) — counts alone can't
+     tell the concise parsed lab_results from the raw dump it replaces, since both
+     are non-empty arrays of comparable length.
 And a regression check: compares the new record COUNT against the previously
 committed version (git show HEAD:raw/mychart/<file>) and flags a drop below
 DROP_THRESHOLD of the previous count. First run (file not yet in HEAD) skips it.
 
-Output is PHI-free: numbers only (counts, byte sizes), never names or values.
-Exits non-zero if any category is empty/invalid/missing or a sharp drop is seen.
+Output is PHI-free: counts, byte sizes, and required-key names — never record
+values. Exits non-zero if any category is empty/invalid/missing/misshapen or a
+sharp drop is seen.
 
 Usage:
     python3 scripts/validate_pull.py <data-backend-repo-root>
@@ -34,14 +38,46 @@ CATEGORIES = ["medications", "vitals", "lab_results"]
 # almost always means a partial or broken scrape rather than a real change.
 DROP_THRESHOLD = 0.5
 
+# Keys every record of a category must have. Structurally guaranteed by the types
+# that produce them — Medication (scrapers/myChart/medications.ts), Flowsheet
+# (scrapers/myChart/vitals.ts), and the record dict built in parsers/lab_results.py.
+REQUIRED_KEYS = {
+    "medications": {"name", "sig"},
+    "vitals": {"name", "readings"},
+    "lab_results": {"orderName", "components"},
+}
 
-def count_records(category, data):
-    """Record count for a category. vitals = total readings across flowsheets."""
+
+def extract(category, data):
+    """Return (records, count) for a category.
+
+    Records are what gets shape-checked; count is the number that must not regress.
+    They differ for vitals, where the records are flowsheets but the meaningful
+    volume is total readings. getMedications returns an object, not an array.
+    """
+    if category == "medications":
+        records = data.get("medications") if isinstance(data, dict) else None
+    else:
+        records = data
+    if not isinstance(records, list):
+        return [], 0
     if category == "vitals":
-        if not isinstance(data, list):
-            return 0
-        return sum(len(f.get("readings", [])) for f in data if isinstance(f, dict))
-    return len(data) if isinstance(data, list) else 0
+        return records, sum(
+            len(f.get("readings", [])) for f in records if isinstance(f, dict)
+        )
+    return records, len(records)
+
+
+def missing_keys(category, records):
+    """Required keys absent from any record, or an empty set if all conform."""
+    required = REQUIRED_KEYS[category]
+    for record in records:
+        if not isinstance(record, dict):
+            return required
+        absent = required - record.keys()
+        if absent:
+            return absent
+    return set()
 
 
 def previous_count(repo_root, category):
@@ -58,7 +94,7 @@ def previous_count(repo_root, category):
     if out.returncode != 0 or not out.stdout.strip():
         return None  # file not in HEAD yet (first run) or empty
     try:
-        return count_records(category, json.loads(out.stdout))
+        return extract(category, json.loads(out.stdout))[1]
     except json.JSONDecodeError:
         return None
 
@@ -88,13 +124,17 @@ def main():
             print(f"  {cat}: INVALID JSON")
             continue
 
-        count = count_records(cat, data)
+        records, count = extract(cat, data)
         size = len(raw.encode("utf-8"))
         prev = previous_count(repo_root, cat)
+        absent = missing_keys(cat, records)
 
         if count == 0:
             problems.append(f"{cat}: empty (0 records)")
             status = "EMPTY"
+        elif absent:
+            problems.append(f"{cat}: records missing required keys: {', '.join(sorted(absent))}")
+            status = "BAD SHAPE"
         elif prev is not None and prev > 0 and count < prev * DROP_THRESHOLD:
             problems.append(f"{cat}: count dropped {prev} -> {count}")
             status = "DROP"

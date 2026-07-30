@@ -56,6 +56,25 @@ End-to-end tests in `tests/integration/ci/` that exercise the full user journey 
 
 **Database access**: PostgreSQL is exposed on host port 5433 (mapped from container port 5432) so integration tests can query the DB directly (e.g., to extract password reset tokens from the `verification` table). Connection string: `postgresql://testuser:testpass@localhost:5433/mychart_test` (override with `CI_DATABASE_URL` env var).
 
+## Daily MyChart Pull
+
+`.github/workflows/daily-pull.yml` scrapes medications, vitals, and lab_results once a day and
+commits them **directly to `main`** in the private `treebiolab/data-backend` repo, which is what
+rebuilds the CloudFlare site. There is no PR and no human review, so two gates stand in for it:
+
+- `pull_records.py` — thin Python runner around `scrape-dump.ts`. Fails the pull if **any** category
+  errors or **any** parser errors. This matters because `scrape-dump.ts` exits 0 on a per-category
+  error and writes no file; since the Action pulls into a checkout of data-backend, yesterday's file
+  would otherwise be silently re-validated and re-committed as if fresh.
+- `scripts/validate_pull.py` — rejects data that is missing, invalid JSON, empty, structurally wrong
+  (see `REQUIRED_KEYS`), or sharply smaller than the last commit (`DROP_THRESHOLD`). Output is
+  PHI-free by design: counts, byte sizes, and key names only. Note `getMedications` returns an
+  **object** (`{medications, patientFirstName}`), not an array.
+
+Both are covered by stdlib `unittest` suites in `scripts/tests/` and `parsers/tests/`, run in CI by
+the `python-tests` job in `checks.yml`. To undo a bad day, revert the commit in data-backend — each
+run is exactly one commit.
+
 ## Reference Docs
 
 - **[CLI reference](docs/cli.md)** — Cookie caching, credential resolution, 2FA, CLI actions
