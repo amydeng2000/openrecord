@@ -15,9 +15,12 @@ lab_results.json remains in the output folder.
 
 Credentials come from the `.env` file in this folder (same one OpenRecord uses):
 
-    host="ucsfmychart.ucsfmedicalcenter.org"
+    host="your-mychart-hostname"
     username="your-mychart-username"
     pw="your-mychart-password"
+
+Setting those three as environment variables works too, and is how the daily
+GitHub Action passes them.
 
 Usage:
     python3 pull_records.py                         # medications, vitals, lab_results
@@ -46,6 +49,9 @@ CODE_FILE = REPO / ".2fa-code"
 # Categories pulled by default (override with --only). Only lab_results has a
 # parser; vitals and medications are already usable and pass through unchanged.
 DEFAULT_CATEGORIES = ["medications", "vitals", "lab_results"]
+
+# Credential env vars, named to match what scrape-dump.ts reads from process.env.
+CRED_VARS = ("host", "username", "pw")
 
 
 def find_bun() -> str:
@@ -92,8 +98,13 @@ def main() -> None:
 
     only = [c.strip() for c in args.only.split(",") if c.strip()] or list(DEFAULT_CATEGORIES)
 
-    if not (REPO / ".env").exists():
-        sys.exit("No .env found in this folder. Create it with host, username, pw (see the docstring).")
+    # Credentials reach scrape-dump.ts either from .env (bun auto-loads it) or from
+    # the environment, which is how the daily Action passes them. Either satisfies us.
+    if not (REPO / ".env").exists() and not all(os.environ.get(v) for v in CRED_VARS):
+        sys.exit(
+            "No credentials found. Create a .env in this folder with host, username, pw "
+            "(see the docstring), or set those three as environment variables."
+        )
 
     bun = find_bun()
 
