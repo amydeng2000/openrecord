@@ -1,6 +1,6 @@
 name: Daily MyChart pull
 
-# Pulls the patient's MyChart records once a day and commits them straight to main
+# Pulls the patient's MyChart records twice a day and commits them straight to main
 # in the private treebiolab/data-backend repo, which is what rebuilds the site.
 # Auth is unattended via a stored TOTP secret.
 #
@@ -14,14 +14,17 @@ name: Daily MyChart pull
 # pull_records.py fails on any category or parser error, reconcile_history.py folds
 # the snapshot into the committed archive, and validate_pull.py rejects data that is
 # empty, misshapen, truncated, or sharply smaller than the last commit. To undo a bad
-# day, revert the commit in data-backend — each run is exactly one commit.
+# run, revert its commit in data-backend — each run is exactly one commit.
 #
-# Scheduled runs only fire from the default branch, so this starts running daily
-# once merged to main. Test it before then with the "Run workflow" button.
+# Scheduled runs only fire from the default branch, so this starts running on the
+# schedule below once merged to main. Test it before then with the "Run workflow" button.
 
 on:
   schedule:
-    - cron: '0 13 * * *'   # 13:00 UTC daily (~6am PT). Adjust as desired. Best-effort timing.
+    # GitHub cron is UTC-only and does not follow DST, so these are pinned to PST
+    # (UTC-8). During PDT they land an hour later (4am / 1pm local). Best-effort timing.
+    - cron: '0 11 * * *'   # 11:00 UTC = 3am PST
+    - cron: '0 20 * * *'   # 20:00 UTC = 12pm PST
   workflow_dispatch: {}
 
 concurrency:
@@ -75,7 +78,7 @@ jobs:
 
       # Only reached when validation passed. Commits if (and only if) the data changed.
       # Push auth comes from the credentials actions/checkout persisted above.
-      - name: Push the day's records to main
+      - name: Push this run's records to main
         run: |
           cd data-backend
           git config user.name  "openrecord-bot"
@@ -85,5 +88,7 @@ jobs:
             echo "No changes since last pull — nothing to push."
             exit 0
           fi
-          git commit -m "Daily pull $(date -u +%F)"
+          # Timestamped, not just dated: two runs a day would otherwise produce
+          # two same-day commits with identical messages.
+          git commit -m "MyChart pull $(date -u '+%F %H:%MZ')"
           git push origin HEAD:main
