@@ -147,11 +147,23 @@ def main() -> None:
     # in CI logs (e.g. the daily GitHub Action), so it must stay free of PHI. Only
     # operational status is printed: how many categories succeeded, any parse
     # errors, and the output path.
+    #
+    # A category that fails to scrape is FATAL, not a warning. scrape-dump.ts
+    # writes no file for it, and when --out points at the data-backend checkout
+    # (as the daily workflow does) the previously committed file is still sitting
+    # there. Continuing would hand that stale file to the next stage as if it were
+    # a fresh snapshot — which silently reactivates ended medications and makes a
+    # broken category indistinguishable from "no new data".
     summary_path = out_dir / "_summary.json"
-    if summary_path.exists():
-        summary = json.loads(summary_path.read_text())
-        ok = [s for s in summary if s.get("status") == "ok"]
-        print(f"Done: {len(ok)}/{len(summary)} categories succeeded.")
+    if not summary_path.exists():
+        sys.exit("Scraper wrote no _summary.json — cannot confirm which categories succeeded.")
+    summary = json.loads(summary_path.read_text())
+    ok = [s for s in summary if s.get("status") == "ok"]
+    print(f"Done: {len(ok)}/{len(summary)} categories succeeded.")
+    failed = [s["category"] for s in summary if s.get("status") != "ok"]
+    if failed:
+        # Category names only — never the error bodies, which can carry PHI.
+        sys.exit(f"Scrape failed for: {', '.join(sorted(failed))}. No files were updated.")
 
     # Reshape the verbose dumps into a concise form. Only categories that were
     # pulled AND have a registered parser are processed (here: just lab_results);
